@@ -141,6 +141,7 @@ describe("keyword matching", () => {
     const rssItem = {
         title: "AI transforms materials science",
         description: "This AI model predicts new compounds.",
+        authors: "Jane Goodall",
         link: "https://nature.example/articles/123",
     };
 
@@ -155,6 +156,12 @@ describe("keyword matching", () => {
             { id: 1, name: "AI" },
             { id: 2, name: "AI model" },
         ], rssItem)).toEqual([1, 2]);
+    });
+
+    test("matches a keyword found only in the authors field", () => {
+        expect(findMatchingKeywordIds([
+            { id: 1, name: "jane goodall" },
+        ], rssItem)).toEqual([1]);
     });
 
     test("does not match a keyword found only in the article URL", () => {

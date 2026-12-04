@@ -183,8 +183,6 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
         }),
     ));
 
-    onProgress?.({ phase: "saving", completed, total: feeds.length, failed: result.failedFeeds.length });
-
     const feedMetadataByLink = new Map<string, Pick<RssItem, "doi" | "authors">>();
 
     for (const { parsed } of parsedById.values()) {
@@ -210,6 +208,32 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
     const linkToArticleId = new Map(existingArticles.map((a) => [a.link, a.id]));
     const existingByLink = new Map(existingArticles.map((a) => [a.link, a]));
 
+    const crossrefDoiByLink = new Map<string, string>();
+    for (const [link, feedMetadata] of feedMetadataByLink) {
+        const existing = existingByLink.get(link);
+        const doi = existing?.doi ?? feedMetadata.doi;
+        if (!doi || existing?.crossrefFetched || existing?.authors || feedMetadata.authors) continue;
+        if (existing && parseFeedPublicationDetails(existing.summary)) continue;
+
+        crossrefDoiByLink.set(link, doi);
+    }
+
+    const crossrefDois = new Set(crossrefDoiByLink.values());
+    const crossrefByDoi = new Map<string, NonNullable<Awaited<ReturnType<typeof fetchCrossrefMetadata>>>>();
+    if (crossrefDois.size > 0) {
+        let checked = 0;
+        const progress = { phase: "enriching", total: crossrefDois.size, failed: result.failedFeeds.length } as const;
+        onProgress?.({ ...progress, completed: checked });
+
+        await Promise.all(Array.from(crossrefDois, async (doi) => {
+            const metadata = await fetchCrossrefMetadata(doi);
+            if (metadata) crossrefByDoi.set(doi, metadata);
+            onProgress?.({ ...progress, completed: ++checked });
+        }));
+    }
+
+    onProgress?.({ phase: "saving", completed, total: feeds.length, failed: result.failedFeeds.length });
+
     db.transaction((tx) => {
         for (const a of existingArticles) {
             const feedMetadata = feedMetadataByLink.get(a.link);
@@ -228,6 +252,16 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
                     end` : undefined,
                 })
                 .where(eq(article.id, a.id))
+                .run();
+        }
+
+        for (const a of existingArticles) {
+            const crossref = crossrefByDoi.get(crossrefDoiByLink.get(a.link) ?? "");
+            if (!crossref) continue;
+
+            tx.update(article)
+                .set({ ...crossref, crossrefFetched: true })
+                .where(and(eq(article.id, a.id), eq(article.crossrefFetched, false), isNull(article.authors)))
                 .run();
         }
     });
@@ -264,7 +298,12 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
             for (const item of parsed) {
                 if (!item.title || !item.link) continue;
 
-                const matchedKeywordIds = findMatchingKeywordIds(activeKws, item);
+                const feedMetadata = feedMetadataByLink.get(item.link);
+                const crossref = crossrefByDoi.get(crossrefDoiByLink.get(item.link) ?? "");
+                const matchedKeywordIds = findMatchingKeywordIds(activeKws, {
+                    ...item,
+                    authors: item.authors ?? feedMetadata?.authors ?? existingByLink.get(item.link)?.authors ?? crossref?.authors ?? null,
+                });
                 if (matchedKeywordIds.length === 0) continue;
 
                 const set = linkToMatchedKeywordIds.get(item.link) ?? new Set<number>();
@@ -273,14 +312,14 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
                 linkToMatchedKeywordIds.set(item.link, set);
 
                 if (!linkToArticleId.has(item.link)) {
-                    const feedMetadata = feedMetadataByLink.get(item.link);
                     pendingArticles.push({
                         link: item.link,
                         title: item.title,
                         rssFeedId: feed.id,
                         doi: feedMetadata?.doi,
-                        authors: feedMetadata?.authors,
-                        summary: articleTextFromMarkup(item.description ?? ""),
+                        authors: feedMetadata?.authors ?? crossref?.authors,
+                        summary: crossref?.summary ?? articleTextFromMarkup(item.description ?? ""),
+                        crossrefFetched: crossref !== undefined,
                     });
                 }
 
@@ -307,6 +346,7 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
                     tx
                         .insert(article)
                         .values(toInsert)
+                        .onConflictDoNothing({ target: article.link })
                         .run();
 
                     const justLinks = toInsert.map((a) => a.link);
@@ -398,45 +438,6 @@ export async function fetchAndFilterArticles(targetUserId?: number, onProgress?:
         });
 
         userToArticleSet.set(user.id, userArticleSet);
-    }
-
-    const articleIdsByDoi = new Map<string, number[]>();
-    for (const [link, articleId] of linkToArticleId) {
-        const existing = existingByLink.get(link);
-        const feedMetadata = feedMetadataByLink.get(link);
-        const doi = existing?.doi ?? feedMetadata?.doi;
-        if (!doi || existing?.crossrefFetched || existing?.authors || feedMetadata?.authors) continue;
-        if (existing && parseFeedPublicationDetails(existing.summary)) continue;
-
-        const articleIds = articleIdsByDoi.get(doi) ?? [];
-        articleIds.push(articleId);
-        articleIdsByDoi.set(doi, articleIds);
-    }
-
-    if (articleIdsByDoi.size > 0) {
-        let checked = 0;
-        const progress = { phase: "enriching", total: articleIdsByDoi.size, failed: result.failedFeeds.length } as const;
-        onProgress?.({ ...progress, completed: checked });
-
-        await Promise.all(Array.from(articleIdsByDoi, async ([doi, articleIds]) => {
-            const metadata = await fetchCrossrefMetadata(doi);
-            if (metadata) {
-                db.update(article)
-                    .set({
-                        crossrefFetched: true,
-                        summary: metadata.summary,
-                        authors: metadata.authors,
-                    })
-                    .where(and(
-                        inArray(article.id, articleIds),
-                        eq(article.doi, doi),
-                        eq(article.crossrefFetched, false),
-                        isNull(article.authors),
-                    ))
-                    .run();
-            }
-            onProgress?.({ ...progress, completed: ++checked });
-        }));
     }
 
     return result;

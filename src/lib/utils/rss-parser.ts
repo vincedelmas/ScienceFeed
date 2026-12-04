@@ -437,8 +437,8 @@ export function parseRssXml(xml: string): RssItem[] {
 }
 
 
-export function findMatchingKeywordIds(keywords: { id: number; name: string }[], rssItem: Pick<RssItem, "title" | "description">) {
-    const content = `${rssItem.title ?? ""}\n${rssItem.description ?? ""}`.toLowerCase();
+export function findMatchingKeywordIds(keywords: { id: number; name: string }[], rssItem: Pick<RssItem, "title" | "description" | "authors">) {
+    const content = `${rssItem.title ?? ""}\n${rssItem.description ?? ""}\n${rssItem.authors ?? ""}`.toLowerCase();
 
     return keywords
         .filter((keyword) => content.includes(keyword.name.toLowerCase()))
