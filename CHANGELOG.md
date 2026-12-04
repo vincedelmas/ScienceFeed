@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/vincedelmas/ScienceFeed/compare/v1.5.0...v1.6.0) (2026-12-04)
+
+
+### Features
+
+* match author keywords using Crossref metadata ([1d76ef7](https://github.com/vincedelmas/ScienceFeed/commit/1d76ef701371f9d60b59c15234ec52c2299355f2))
+
 ## [1.5.0](https://github.com/vincedelmas/ScienceFeed/compare/v1.4.1...v1.5.0) (2026-11-20)
 
 
